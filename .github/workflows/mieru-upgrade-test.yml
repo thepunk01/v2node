@@ -1,0 +1,39 @@
+name: Mieru upgrade test
+on:
+  push:
+    branches: [upgrade-mieru-v3.40.0]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve dependencies
+        run: |
+          go mod tidy
+          go list -m github.com/enfein/mieru/v3
+          test "$(go list -m -f '{{.Version}}' github.com/enfein/mieru/v3)" = v3.40.0
+      - name: Upload resolved module files
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolved-go-modules
+          path: |
+            go.mod
+            go.sum
+      - name: Build
+        run: CGO_ENABLED=0 go build -o v2node .
+      - name: Test
+        run: go test ./...
+      - name: Verify binary dependency
+        run: go version -m ./v2node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2node-mieru-test-linux-amd64
+          path: v2node
