@@ -1,0 +1,84 @@
+name: Mieru 2 test release
+on:
+  push:
+    branches: [upgrade-mieru-v3.40.0]
+    paths: ['.github/workflows/mieru-test-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mieru-2-test-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          test "$(go list -m -f '{{.Version}}' github.com/enfein/mieru/v3)" = v3.40.0
+          go test ./...
+      - name: Validate upgrade script
+        run: |
+          bash -n script/mieru_upgrade.sh
+          if bash script/mieru_upgrade.sh invalid-tag; then exit 1; fi
+          if bash script/mieru_upgrade.sh; then exit 1; fi
+  build:
+    needs: validate
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goarch: amd64
+            suffix: '64'
+          - goarch: arm64
+            suffix: arm64-v8a
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build and package
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          mkdir -p dist stage
+          go build -mod=readonly -trimpath -o stage/v2node .
+          go version -m stage/v2node | tee build-info.txt
+          grep -E 'github.com/enfein/mieru/v3[[:space:]]+v3\.40\.0[[:space:]]' build-info.txt
+          if [ "$GOARCH" = amd64 ]; then stage/v2node version; fi
+          (cd stage; zip "../dist/v2node-linux-$SUFFIX.zip" v2node)
+          (cd dist; sha256sum "v2node-linux-$SUFFIX.zip" > "v2node-linux-$SUFFIX.zip.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.goarch }}
+          path: dist/*
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: ${{ github.sha }}
+        run: |
+          cd dist
+          sha256sum -c *.sha256
+          gh release create mieru-2-test *.zip *.sha256 --target "$TARGET" --prerelease --latest=false --title "Mieru 2 test (v3.40.0)" --notes "Test-only binary upgrade packages for existing V2Node installations. Not a fresh installer. AMD64 and ARM64 cross-builds; production connectivity and rollback require node testing. Use the upgrade script from the release tag."
